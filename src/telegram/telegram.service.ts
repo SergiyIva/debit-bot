@@ -1,42 +1,30 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
   OnModuleDestroy,
 } from '@nestjs/common';
-import { Bot, GrammyError, HttpError } from 'grammy';
+import { Bot, type Context, GrammyError, HttpError } from 'grammy';
 import { AppConfigService } from '../config/app-config.service.js';
 import { ExpensesService } from '../expenses/expenses.service.js';
 import type { RawExpenseInput } from '../llm/expense.schema.js';
-import { resolveProxyUrl } from '../proxy/proxy.js';
-import {
-  type BotContext,
-  createTelegramBot,
-} from './telegram-bot.factory.js';
-
-// `file.download(path)` is added by `@grammyjs/files`. We model only the bits
-// we use here.
-interface HydratedFile {
-  download(path: string): Promise<string>;
-}
+import { createTelegramBot } from './telegram-bot.factory.js';
 
 @Injectable()
 export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
-  private readonly bot: Bot<BotContext>;
+  private readonly bot: Bot;
+  private readonly transport: ReturnType<typeof createTelegramBot>['transport'];
 
   constructor(
     private readonly config: AppConfigService,
     private readonly expenses: ExpensesService,
   ) {
-    const proxyUrl = resolveProxyUrl(this.config.proxyUrl);
-    if (proxyUrl) {
-      this.logger.log(`Routing Telegram traffic through proxy ${proxyUrl}`);
-    }
-    this.bot = createTelegramBot(this.config.telegramBotToken, proxyUrl);
+    const proxyUrls = this.config.telegramProxyUrls;
+    const { bot, transport } = createTelegramBot(this.config.telegramBotToken, proxyUrls);
+    this.bot = bot;
+    this.transport = transport;
+    if (proxyUrls) this.logger.log('Telegram proxy routing enabled');
   }
 
   async onApplicationBootstrap(): Promise<void> {
@@ -56,9 +44,22 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
       }
     });
 
+    let pollingReady = false;
+    this.bot.api.config.use(async (call, method, payload, signal) => {
+      const result = await call(method, payload, signal);
+      if (method === 'getUpdates' && result.ok && !pollingReady) {
+        pollingReady = true;
+        this.logger.log('Telegram long polling confirmed');
+      }
+      return result;
+    });
+
     // Start long polling without awaiting (start() resolves only on bot.stop()).
     void this.bot.start({
       onStart: (info) => this.logger.log(`Telegram bot @${info.username} started`),
+    }).catch((error: unknown) => {
+      const reason = error instanceof GrammyError ? ` (Telegram ${error.error_code})` : '';
+      this.logger.error(`Telegram polling stopped unexpectedly${reason}`);
     });
   }
 
@@ -97,7 +98,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
 
     this.bot.on('message:voice', async (ctx) => {
       const file = await ctx.getFile();
-      const buffer = await this.downloadFile(file as unknown as HydratedFile);
+      const buffer = await this.downloadFile(file.file_path);
       await this.handle(ctx, {
         kind: 'audio',
         buffer,
@@ -109,7 +110,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
 
     this.bot.on('message:audio', async (ctx) => {
       const file = await ctx.getFile();
-      const buffer = await this.downloadFile(file as unknown as HydratedFile);
+      const buffer = await this.downloadFile(file.file_path);
       const mime = ctx.message.audio.mime_type ?? 'audio/mpeg';
       await this.handle(ctx, {
         kind: 'audio',
@@ -122,7 +123,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
 
     this.bot.on('message:photo', async (ctx) => {
       const file = await ctx.getFile();
-      const buffer = await this.downloadFile(file as unknown as HydratedFile);
+      const buffer = await this.downloadFile(file.file_path);
       await this.handle(ctx, {
         kind: 'image',
         buffer,
@@ -132,7 +133,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     });
   }
 
-  private async handle(ctx: BotContext, input: RawExpenseInput): Promise<void> {
+  private async handle(ctx: Context, input: RawExpenseInput): Promise<void> {
     await ctx.replyWithChatAction('typing').catch(() => undefined);
     const result = await this.expenses.process(input);
 
@@ -154,20 +155,16 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
     await ctx.reply(lines.join('\n'));
   }
 
-  /**
-   * Downloads a Telegram file via `@grammyjs/files`. The plugin reuses grammy's
-   * HTTP client, which means traffic respects the `PROXY_URL` configured at
-   * Bot construction time.
-   */
-  private async downloadFile(file: HydratedFile): Promise<Buffer> {
-    const dir = await mkdtemp(join(tmpdir(), 'tg-file-'));
-    const path = join(dir, 'payload.bin');
-    try {
-      await file.download(path);
-      return await readFile(path);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+  private async downloadFile(filePath: string | undefined): Promise<Buffer> {
+    if (!filePath) throw new Error('Telegram did not provide a file path');
+    const path = filePath.split('/').map(encodeURIComponent).join('/');
+    const url = `https://api.telegram.org/file/bot${this.bot.token}/${path}`;
+    const response = await this.transport(url, { signal: AbortSignal.timeout(45_000) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Telegram file download failed (HTTP ${response.status})`);
     }
+    return Buffer.from(await response.arrayBuffer());
   }
 
   private detectAudioFormat(mime: string): string {

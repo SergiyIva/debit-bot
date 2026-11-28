@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@google-cloud/local-auth": "^3.0.1",
-    "@grammyjs/files": "^1.2.0",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.1.19",
@@ -21,7 +20,6 @@
     "google-auth-library": "^10.6.2",
     "googleapis": "^171.4.0",
     "grammy": "^1.42.0",
-    "https-proxy-agent": "^9.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "zod": "^4.4.3"

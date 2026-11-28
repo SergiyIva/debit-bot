@@ -29,6 +29,7 @@ export const envSchema = z.object({
   TZ: z.string().min(1).default('Europe/Moscow'),
   PORT: z.coerce.number().int().positive().default(3000),
   PROXY_URL: z.string().min(1).optional(),
+  BOT_TELEGRAM_PROXY_URL: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
