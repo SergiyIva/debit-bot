@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        HTTP_PROXY: '${BUILD_PROXY_URL:-}'
+        HTTPS_PROXY: '${BUILD_PROXY_URL:-}'
     restart: unless-stopped
     env_file:
       - .env
