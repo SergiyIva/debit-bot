@@ -2,6 +2,7 @@ import {Injectable, Logger} from '@nestjs/common';
 import {AppConfigService} from '../config/app-config.service.js';
 import {ParsedExpense, parsedExpenseSchema, RawExpenseInput,} from './expense.schema.js';
 import {buildSystemPrompt, USER_INSTRUCTION} from './prompts.js';
+import { createProxyFetch } from '../proxy/proxy.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
@@ -23,8 +24,11 @@ interface ChatCompletionResponse {
 @Injectable()
 export class OpenrouterService {
   private readonly logger = new Logger(OpenrouterService.name);
+  private readonly request: typeof fetch;
 
-  constructor(private readonly config: AppConfigService) {}
+  constructor(private readonly config: AppConfigService) {
+    this.request = createProxyFetch(config.proxyUrls);
+  }
 
   async extractExpense(input: RawExpenseInput): Promise<ParsedExpense> {
     const todayIso = new Date().toISOString();
@@ -33,7 +37,7 @@ export class OpenrouterService {
       { role: 'user', content: this.buildUserContent(input) },
     ];
 
-    const response = await fetch(OPENROUTER_URL, {
+    const response = await this.request(OPENROUTER_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.config.openrouterApiKey}`,

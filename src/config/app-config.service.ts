@@ -38,8 +38,12 @@ export class AppConfigService {
     return this.config.get('TZ', { infer: true });
   }
 
+  get proxyUrls(): string | undefined {
+    return this.config.get('PROXY_URL', { infer: true });
+  }
+
   get telegramProxyUrls(): string | undefined {
     return this.config.get('BOT_TELEGRAM_PROXY_URL', { infer: true })?.trim()
-      || this.config.get('PROXY_URL', { infer: true });
+      || this.proxyUrls;
   }
 }

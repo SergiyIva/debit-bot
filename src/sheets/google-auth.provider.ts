@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { GoogleAuth } from 'google-auth-library';
+import { createProxyFetch } from '../proxy/proxy.js';
 
 const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
 
@@ -23,7 +24,7 @@ function loadServiceAccount(raw: string): ServiceAccountCredentials {
   return JSON.parse(trimmed);
 }
 
-export function createGoogleAuth(credentialsRaw: string): GoogleAuth {
+export function createGoogleAuth(credentialsRaw: string, proxyUrls?: string): GoogleAuth {
   const credentials = loadServiceAccount(credentialsRaw);
 
   if (credentials.type !== 'service_account') {
@@ -38,5 +39,8 @@ export function createGoogleAuth(credentialsRaw: string): GoogleAuth {
       private_key: credentials.private_key,
     },
     scopes: SCOPES,
+    ...(proxyUrls?.trim() && {
+      clientOptions: { transporterOptions: { fetchImplementation: createProxyFetch(proxyUrls) } },
+    }),
   });
 }

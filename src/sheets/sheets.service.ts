@@ -29,7 +29,7 @@ export class SheetsService implements OnModuleInit {
   constructor(private readonly config: AppConfigService) {}
 
   async onModuleInit(): Promise<void> {
-    const auth = createGoogleAuth(this.config.credentialsGoogle);
+    const auth = createGoogleAuth(this.config.credentialsGoogle, this.config.proxyUrls);
     this.sheets = google.sheets({ version: 'v4', auth });
     const metadata = await this.sheets.spreadsheets.get({
       spreadsheetId: this.config.spreadsheetId,
