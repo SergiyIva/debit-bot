@@ -6,6 +6,8 @@ services:
       args:
         HTTP_PROXY: '${BUILD_PROXY_URL:-}'
         HTTPS_PROXY: '${BUILD_PROXY_URL:-}'
+        # The build proxy rejects encoded slashes in scoped npm package URLs.
+        NO_PROXY: registry.npmjs.org
     restart: unless-stopped
     env_file:
       - .env
