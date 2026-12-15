@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   Injectable,
   Logger,
@@ -10,11 +11,15 @@ import { ExpensesService } from '../expenses/expenses.service.js';
 import type { RawExpenseInput } from '../llm/expense.schema.js';
 import { createTelegramBot } from './telegram-bot.factory.js';
 
+const INITIAL_POLL_RETRY_SECONDS = 5;
+const MAX_POLL_RETRY_SECONDS = 60;
+
 @Injectable()
 export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
   private readonly bot: Bot;
   private readonly transport: ReturnType<typeof createTelegramBot>['transport'];
+  private readonly pollingShutdown = new AbortController();
 
   constructor(
     private readonly config: AppConfigService,
@@ -46,10 +51,22 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
 
     let pollingReady = false;
     this.bot.api.config.use(async (call, method, payload, signal) => {
-      const result = await call(method, payload, signal);
-      if (method === 'getUpdates' && result.ok && !pollingReady) {
+      if (method !== 'getUpdates' || !signal) return call(method, payload, signal);
+
+      // grammY treats 409 as terminal. Retry the poll with the same offset.
+      let result = await call(method, payload, signal);
+      let retrySeconds = INITIAL_POLL_RETRY_SECONDS;
+      while (!result.ok && result.error_code === 409 && !signal.aborted) {
+        this.logger.warn(`Telegram polling conflict (409), retrying in ${retrySeconds}s`);
+        await delay(retrySeconds * 1000, undefined, { signal: this.pollingShutdown.signal });
+        retrySeconds = Math.min(retrySeconds * 2, MAX_POLL_RETRY_SECONDS);
+        result = await call(method, payload, signal);
+      }
+
+      if (result.ok) {
+        if (!pollingReady) this.logger.log('Telegram long polling confirmed');
+        else if (retrySeconds > INITIAL_POLL_RETRY_SECONDS) this.logger.log('Telegram long polling recovered');
         pollingReady = true;
-        this.logger.log('Telegram long polling confirmed');
       }
       return result;
     });
@@ -64,6 +81,7 @@ export class TelegramService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.pollingShutdown.abort();
     await this.bot.stop();
     this.logger.log('Telegram bot stopped');
   }
