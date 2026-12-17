@@ -8,6 +8,7 @@ RUN bun install --frozen-lockfile --production
 
 # --- runtime: copy source and run via bun (no TS build step needed) ---
 FROM oven/bun:1.3-alpine AS runtime
+RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r23' 'busybox-binsh>=1.37.0-r23' 'ssl_client>=1.37.0-r23'
 WORKDIR /app
 ENV NODE_ENV=production
 
