@@ -3,6 +3,7 @@ import {AppConfigService} from '../config/app-config.service.js';
 import {ParsedExpense, parsedExpenseSchema, RawExpenseInput,} from './expense.schema.js';
 import {buildSystemPrompt, USER_INSTRUCTION} from './prompts.js';
 import { createProxyFetch } from '../proxy/proxy.js';
+import { AUTO_FLASH_LITE_MODEL, FlashLiteModels } from './flash-lite-models.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
@@ -25,9 +26,13 @@ interface ChatCompletionResponse {
 export class OpenrouterService {
   private readonly logger = new Logger(OpenrouterService.name);
   private readonly request: typeof fetch;
+  private readonly flashLite?: FlashLiteModels;
 
   constructor(private readonly config: AppConfigService) {
     this.request = createProxyFetch(config.proxyUrls);
+    if (config.openrouterModel === AUTO_FLASH_LITE_MODEL) {
+      this.flashLite = new FlashLiteModels(this.request, config.openrouterApiKey);
+    }
   }
 
   async extractExpense(input: RawExpenseInput): Promise<ParsedExpense> {
@@ -37,21 +42,17 @@ export class OpenrouterService {
       { role: 'user', content: this.buildUserContent(input) },
     ];
 
-    const response = await this.request(OPENROUTER_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.config.openrouterApiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'https://github.com/ml-workshop/expense-bot',
-        'X-Title': 'Expense Bot',
-      },
-      body: JSON.stringify({
-        model: this.config.openrouterModel,
-        messages,
-        response_format: { type: 'json_object' },
-        temperature: 0,
-      }),
-    });
+    const models = await this.flashLite?.candidates() ?? [this.config.openrouterModel];
+    const [model, nextModel] = models;
+    let response = await this.complete(model, messages);
+    if (response.status === 404 && this.flashLite) {
+      this.flashLite.unavailable(model);
+      if (nextModel) {
+        await response.body?.cancel().catch(() => undefined);
+        response = await this.complete(nextModel, messages);
+        if (response.status === 404) this.flashLite.unavailable(nextModel);
+      }
+    }
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -81,6 +82,24 @@ export class OpenrouterService {
       throw new Error(`LLM response failed schema validation: ${parsed.error.message}`);
     }
     return parsed.data;
+  }
+
+  private complete(model: string, messages: ChatMessage[]): Promise<Response> {
+    return this.request(OPENROUTER_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.config.openrouterApiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://github.com/ml-workshop/expense-bot',
+        'X-Title': 'Expense Bot',
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        response_format: { type: 'json_object' },
+        temperature: 0,
+      }),
+    });
   }
 
   private buildUserContent(input: RawExpenseInput): ContentPart[] {
